@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>С новым годом Дарья — bloom.py</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --card-bg: rgba(14, 14, 18, 0.90);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --text-main: #f4f4f6;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text-main);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .stage-wrap {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000000;
+    }
+
+    .stage {
+      position: relative;
+      width: min(100vw, 560px);
+      height: 100vh;
+      overflow: hidden;
+      background: #000000;
+    }
+
+    #scene {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: pointer;
+    }
+
+    .vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(
+        ellipse at 50% 44%,
+        rgba(0, 0, 0, 0) 44%,
+        rgba(0, 0, 0, 0.50) 80%,
+        rgba(0, 0, 0, 0.94) 100%
+      );
+      z-index: 2;
+    }
+
+    .top-header {
+      position: absolute;
+      top: clamp(20px, 4.8vh, 48px);
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: clamp(19px, 4.6vw, 25px);
+      font-weight: 400;
+      letter-spacing: 0.03em;
+      color: rgba(246, 244, 248, 0.94);
+      pointer-events: none;
+      z-index: 6;
+    }
+
+    .cursor {
+      display: inline-block;
+      width: 1.8px;
+      height: 1.02em;
+      background: rgba(246, 244, 248, 0.92);
+      vertical-align: -0.14em;
+      margin-left: 2px;
+      animation: blink 0.9s steps(1) infinite;
+    }
+
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .hud-controls {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      display: flex;
+      gap: 6px;
+      z-index: 12;
+    }
+
+    .hud-btn {
+      font-family: inherit;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(255, 200, 224, 0.72);
+      background: rgba(18, 10, 15, 0.72);
+      border: 1px solid rgba(255, 65, 145, 0.25);
+      border-radius: 6px;
+      padding: 4px 8px;
+      cursor: pointer;
+      opacity: 0.55;
+      transition: opacity 0.2s ease, border-color 0.2s ease;
+    }
+
+    .hud-btn:hover,
+    .hud-btn.active {
+      opacity: 1;
+      border-color: rgba(255, 120, 180, 0.65);
+    }
+  </style>
+</head>
+<body>
+  <div class="stage-wrap">
+    <main class="stage" id="stage">
+      <canvas id="scene" aria-label="3D ASCII Rose Animation"></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+
+      <header class="top-header" aria-live="polite">
+        <span id="typedHeading"></span><span class="cursor"></span>
+      </header>
+
+      <div class="hud-controls">
+        <button type="button" class="hud-btn" id="pauseBtn" title="Пауза / Продолжить">пауза</button>
+        <button type="button" class="hud-btn" id="replayBtn" title="Запустить заново">повтор</button>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. DOM Setup
+    // =========================================================================
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const typedHeadingEl = document.getElementById('typedHeading');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const replayBtn = document.getElementById('replayBtn');
+
+    const glowCanvas = document.createElement('canvas');
+    const glowCtx = glowCanvas.getContext('2d');
+
+    // =========================================================================
+    // 2. Constants & Exact Palettes
+    // =========================================================================
+    const HEADING = 'С новым годом Дарья';
+    const RAMP = ' .,:;-~=+*#%@';
+    const HIDDEN_PHRASE = 'я все еще люблю тебя';
+    const GOLDEN_ANGLE = 2.399963229728653;
+
+    const LOOP_DURATION = 14.2;
+    const DISSOLVE_START = 10.6;
+
+    // Key light positioned above-left-front for clear sculptural relief
+    const rawLight = [-0.42, -0.78, 0.56];
+    const lLen = Math.hypot(rawLight[0], rawLight[1], rawLight[2]);
+    const LIGHT = [rawLight[0] / lLen, rawLight[1] / lLen, rawLight[2] / lLen];
+
+    // Velvet rose palette: #22030e -> #b0104a -> #ff4f8b -> #ffa3c4 -> #ffeaf2
+    const ROSE_STOPS = [
+      { t: 0.00, r: 34,  g: 3,   b: 14  }, // #22030e deep burgundy folds
+      { t: 0.30, r: 176, g: 16,  b: 74  }, // #b0104a rich crimson-ruby
+      { t: 0.62, r: 255, g: 79,  b: 139 }, // #ff4f8b warm rose-pink
+      { t: 0.85, r: 255, g: 163, b: 196 }, // #ffa3c4 blush halftones
+      { t: 1.00, r: 255, g: 234, b: 242 }  // #ffeaf2 pearl rim highlights
+    ];
+
+    // Stem, sepals & serrated leaves: #133022 -> #2a6646 -> #4fa370
+    const LEAF_STOPS = [
+      { t: 0.00, r: 19, g: 48,  b: 34  }, // #133022
+      { t: 0.52, r: 42, g: 102, b: 70  }, // #2a6646
+      { t: 1.00, r: 79, g: 163, b: 112 }  // #4fa370
+    ];
+
+    function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+    function mix(a, b, t) { return a + (b - a) * t; }
+    function smoothstep(e0, e1, x) {
+      const t = clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+    function easeOutCubic(x) {
+      const t = clamp(x, 0, 1);
+      return 1 - Math.pow(1 - t, 3);
+    }
+
+    function sampleStops(stops, val, alpha = 1) {
+      const v = clamp(val, 0, 1);
+      let i = 0;
+      while (i < stops.length - 2 && v > stops[i + 1].t) i++;
+      const a = stops[i];
+      const b = stops[i + 1];
+      const k = (v - a.t) / (b.t - a.t || 1);
+      const r = mix(a.r, b.r, k) | 0;
+      const g = mix(a.g, b.g, k) | 0;
+      const bl = mix(a.b, b.b, k) | 0;
+      return `rgba(${r},${g},${bl},${alpha.toFixed(3)})`;
+    }
+
+    // 6 distinct concentric tiers of cupped petals
+    const TIERS = [
+      { count: 5, radius: 0.22, length: 0.42, width: 0.26, tiltClosed: 0.14, tiltOpen: 0.34, curl: 0.18, yBase: -0.22 },
+      { count: 5, radius: 0.30, length: 0.50, width: 0.34, tiltClosed: 0.20, tiltOpen: 0.52, curl: 0.26, yBase: -0.18 },
+      { count: 6, radius: 0.38, length: 0.58, width: 0.43, tiltClosed: 0.28, tiltOpen: 0.72, curl: 0.36, yBase: -0.13 },
+      { count: 7, radius: 0.45, length: 0.66, width: 0.51, tiltClosed: 0.36, tiltOpen: 0.94, curl: 0.46, yBase: -0.07 },
+      { count: 7, radius: 0.52, length: 0.74, width: 0.58, tiltClosed: 0.46, tiltOpen: 1.14, curl: 0.55, yBase: -0.01 },
+      { count: 8, radius: 0.58, length: 0.80, width: 0.64, tiltClosed: 0.56, tiltOpen: 1.32, curl: 0.62, yBase:  0.04 }
+    ];
+
+    // =========================================================================
+    // 3. Responsive Matrix Setup
+    // =========================================================================
+    let stageW = 0, stageH = 0, dpr = 1;
+    let cols = 78, rows = 68;
+    let cellW = 6.2, cellH = 8.0;
+    let gridOriginX = 0, gridOriginY = 0;
+
+    function resize() {
+      const stage = document.getElementById('stage');
+      const rect = stage.getBoundingClientRect();
+      stageW = Math.max(320, rect.width);
+      stageH = Math.max(480, rect.height);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      canvas.width = Math.floor(stageW * dpr);
+      canvas.height = Math.floor(stageH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      glowCanvas.width = Math.max(1, Math.floor(stageW * 0.5));
+      glowCanvas.height = Math.max(1, Math.floor(stageH * 0.5));
+      glowCtx.setTransform(0.5, 0, 0, 0.5, 0, 0);
+
+      cellW = stageW < 440 ? 5.6 : 6.2;
+      cellH = stageW < 440 ? 7.2 : 7.8;
+
+      cols = Math.max(58, Math.min(86, Math.floor((stageW * 0.94) / cellW)));
+      rows = Math.max(56, Math.min(80, Math.floor((stageH * 0.66) / cellH)));
+
+      gridOriginX = (stageW - cols * cellW) * 0.5;
+      gridOriginY = stageH * 0.52 - (rows * cellH) * 0.5;
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+
+    // =========================================================================
+    // 4. Z-Buffer Renderer (Core Spiral + 6 Tiers + Sepals + Stem + Leaves)
+    // =========================================================================
+    function hiddenPhraseStrength(t) {
+      const w1 = t > 2.3 && t < 5.7 ? Math.sin(((t - 2.3) / 3.4) * Math.PI) : 0;
+      const w2 = t > 6.5 && t < 9.9 ? Math.sin(((t - 6.5) / 3.4) * Math.PI) : 0;
+      return clamp(Math.max(w1, w2), 0, 1);
+    }
+
+    function renderRoseBuffer(t, bloom) {
+      const total = cols * rows;
+      const zbuf = new Float32Array(total);
+      const shadeBuf = new Float32Array(total);
+      const matBuf = new Uint8Array(total); // 0 = empty, 1 = rose petal, 2 = leaf/stem/sepal
+      zbuf.fill(Infinity);
+
+      // 3/4 view from above-side with subtle breathing tilt
+      const yaw = t * 0.34 + Math.sin(t * 0.6) * 0.14;
+      const pitch = 0.46 + Math.sin(t * 0.5) * 0.04; // shows both spiral center & stem/leaves
+      const breath = 1 + Math.sin(t * 1.4) * 0.02;
+
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+      const scaleX = cols * 0.48 * breath;
+      const scaleY = rows * 0.42 * breath;
+
+      // Helper to project a 3D point and write into the Z-buffer
+      function plotPoint(px, py, pz, nx, ny, nz, shade, mat) {
+        // Rotate around Y (yaw)
+        const rx = px * cy - pz * sy;
+        const rz0 = px * sy + pz * cy;
+        // Slight natural flower-head tilt forward for iconic silhouette
+        const tiltX = 0.16;
+        const ct = Math.cos(tiltX), st = Math.sin(tiltX);
+        const ry0 = py * ct - rz0 * st;
+        const rz1 = py * st + rz0 * ct;
+        // Camera pitch
+        const ry = ry0 * cp - rz1 * sp;
+        const rz = ry0 * sp + rz1 * cp;
+
+        const depth = rz + 3.0;
+        const inv = 2.65 / depth;
+        const gx = Math.floor(cols * 0.5 + rx * inv * scaleX);
+        const gy = Math.floor(rows * 0.44 + ry * inv * scaleY);
+
+        if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) return;
+        const idx = gy * cols + gx;
+        if (depth < zbuf[idx]) {
+          zbuf[idx] = depth;
+          matBuf[idx] = mat;
+          shadeBuf[idx] = clamp(shade, 0.05, 1.0);
+        }
+      }
+
+      // Helper to compute lighting with rim highlight and edge glow
+      function computePetalShade(nx, ny, nz, u, v, ao) {
+        const rnx = nx * cy - nz * sy;
+        const rnz0 = nx * sy + nz * cy;
+        const rny = ny * cp - rnz0 * sp;
+        const rnz = ny * sp + rnz0 * cp;
+        const len = Math.hypot(rnx, rny, rnz) || 1;
+        let nnx = rnx / len, nny = rny / len, nnz = rnz / len;
+        if (nnz < 0) { nnx = -nnx; nny = -nny; nnz = -nnz; }
+
+        const diff = Math.max(0, nnx * LIGHT[0] + nny * LIGHT[1] + nnz * LIGHT[2]);
+        const rim = Math.pow(1 - Math.abs(nnz), 2.1) * 0.45;
+        const topLip = smoothstep(0.76, 1.0, u) * 0.36;
+        const sideEdge = Math.pow(Math.abs(v * 2 - 1), 3.4) * 0.22;
+        return (0.12 + 0.58 * diff + rim + topLip + sideEdge) * ao;
+      }
+
+      const open = easeOutCubic(bloom);
+
+      // -----------------------------------------------------------------------
+      // A. Tight Spiraling Rose Core (unmistakable swirled inner bud)
+      // -----------------------------------------------------------------------
+      const coreTurns = 4.2;
+      const coreUSteps = 96;
+      const coreVSteps = 12;
+      for (let ui = 0; ui <= coreUSteps; ui++) {
+        const u = ui / coreUSteps;
+        const theta = u * coreTurns * Math.PI * 2;
+        const rBase = (0.04 + 0.20 * u) * (0.72 + 0.28 * open);
+        for (let vi = 0; vi <= coreVSteps; vi++) {
+          const v = vi / coreVSteps; // 0 = bottom, 1 = upper rim
+          const pinch = Math.sin(v * Math.PI);
+          const flare = Math.pow(v, 2.2) * (0.06 + 0.08 * u) * open;
+          const r = rBase * (0.86 + 0.14 * pinch) + flare;
+          const y = -0.02 - v * (0.44 - 0.10 * u) + Math.pow(v, 3) * 0.06 * open;
+
+          const px = r * Math.cos(theta);
+          const pz = r * Math.sin(theta);
+
+          const nx = Math.cos(theta);
+          const nz = Math.sin(theta);
+          const ny = -0.35 + v * 0.55;
+
+          const ao = mix(0.45, 1.0, u * 0.65 + v * 0.35);
+          const shade = computePetalShade(nx, ny, nz, v, 0.5 + 0.35 * Math.sin(theta * 2), ao);
+          plotPoint(px, y, pz, nx, ny, nz, shade, 1);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // B. 6 Distinct Cupped Petal Tiers with Lip Curl & Inter-Layer AO
+      // -----------------------------------------------------------------------
+      for (let ti = 0; ti < TIERS.length; ti++) {
+        const tier = TIERS[ti];
+        const tierNorm = ti / (TIERS.length - 1);
+        const tilt = mix(tier.tiltClosed, tier.tiltOpen, open);
+        const tierAO = mix(0.58, 1.0, tierNorm * 0.72 + 0.28);
+
+        for (let pi = 0; pi < tier.count; pi++) {
+          const angle = (pi * 2 * Math.PI) / tier.count + ti * GOLDEN_ANGLE;
+          const ca = Math.cos(angle), sa = Math.sin(angle);
+
+          const uSteps = 18;
+          const vSteps = 14;
+          for (let ui = 0; ui <= uSteps; ui++) {
+            const u = ui / uSteps; // 0 = base, 1 = outer lip
+            // Rounded heart-like rose petal width profile
+            const widthFactor = Math.sin(Math.pow(u, 0.68) * Math.PI);
+            const lipCurl = Math.pow(u, 3.0) * tier.curl * open;
+
+            for (let vi = 0; vi <= vSteps; vi++) {
+              const v = vi / vSteps; // 0..1 across petal width
+              const sv = (v - 0.5) * 2; // -1..1
+
+              const localW = sv * tier.width * 0.5 * widthFactor;
+              const cupDepth = (1 - sv * sv) * 0.14 * Math.sin(u * Math.PI);
+
+              const rAlong = tier.radius * (0.45 + 0.55 * open) + u * tier.length * Math.sin(tilt) + lipCurl;
+              const yLocal = tier.yBase - u * tier.length * Math.cos(tilt) + Math.pow(u, 2.4) * 0.12 * open;
+              const r = rAlong - cupDepth * 0.35;
+
+              const px = r * ca - localW * sa;
+              const pz = r * sa + localW * ca;
+              const py = yLocal;
+
+              // Approximate outward normal of curved petal
+              const nx = ca * Math.cos(tilt) - sa * sv * 0.55;
+              const nz = sa * Math.cos(tilt) + ca * sv * 0.55;
+              const ny = -Math.sin(tilt) + lipCurl * 0.8;
+
+              // Ambient occlusion: darker deep inside where petals meet
+              const ao = tierAO * mix(0.36, 1.0, Math.pow(u, 0.72));
+              const shade = computePetalShade(nx, ny, nz, u, v, ao);
+              plotPoint(px, py, pz, nx, ny, nz, shade, 1);
+            }
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // C. 5 Green Sepals hugging the underside of the bloom
+      // -----------------------------------------------------------------------
+      const sepalCount = 5;
+      for (let si = 0; si < sepalCount; si++) {
+        const angle = (si * 2 * Math.PI) / sepalCount + 0.32;
+        const ca = Math.cos(angle), sa = Math.sin(angle);
+        for (let ui = 0; ui <= 14; ui++) {
+          const u = ui / 14;
+          const wMax = (1 - u) * 0.13 + 0.015;
+          const r = 0.08 + u * 0.44;
+          const y = 0.10 + Math.sin(u * Math.PI) * 0.08 + u * 0.18;
+          for (let vi = -4; vi <= 4; vi++) {
+            const sv = vi / 4;
+            const lw = sv * wMax;
+            const px = r * ca - lw * sa;
+            const pz = r * sa + lw * ca;
+            const shade = 0.25 + 0.65 * (1 - u * 0.35) * (1 - Math.abs(sv) * 0.4);
+            plotPoint(px, y, pz, ca, 0.5, sa, shade, 2);
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // D. Graceful Curved Green Stem
+      // -----------------------------------------------------------------------
+      const stemSteps = 44;
+      for (let si = 0; si <= stemSteps; si++) {
+        const s = si / stemSteps; // 0 = under bud, 1 = bottom
+        const y = 0.10 + s * 1.18;
+        const curveX = Math.sin(s * 2.2) * 0.14;
+        const curveZ = Math.cos(s * 1.5) * 0.05 - 0.04;
+        const thick = 0.048 * (1 - s * 0.18);
+
+        for (let ai = 0; ai < 8; ai++) {
+          const a = (ai / 8) * Math.PI * 2;
+          const px = curveX + Math.cos(a) * thick;
+          const pz = curveZ + Math.sin(a) * thick;
+          const shade = 0.35 + 0.55 * (0.5 + 0.5 * Math.cos(a + 0.8));
+          plotPoint(px, y, pz, Math.cos(a), 0, Math.sin(a), shade, 2);
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // E. 2 Recognizable Serrated Leaves
+      // -----------------------------------------------------------------------
+      function drawLeaf(stemS, sideSign, angleOffset) {
+        const baseY = 0.10 + stemS * 1.18;
+        const baseX = Math.sin(stemS * 2.2) * 0.14;
+        const baseZ = Math.cos(stemS * 1.5) * 0.05 - 0.04;
+        const dirAngle = (sideSign > 0 ? 0.18 : Math.PI - 0.18) + angleOffset;
+        const ca = Math.cos(dirAngle), sa = Math.sin(dirAngle);
+
+        for (let ui = 0; ui <= 18; ui++) {
+          const u = ui / 18; // 0 = stem attach, 1 = leaf tip
+          // Serrated tooth modulation along the outer edge
+          const serration = 1 + 0.16 * Math.sin(u * Math.PI * 7);
+          const halfW = Math.sin(u * Math.PI) * 0.21 * serration;
+          const dist = 0.04 + u * 0.58;
+          const droopY = baseY - Math.sin(u * Math.PI) * 0.12 + u * 0.16;
+
+          for (let vi = -6; vi <= 6; vi++) {
+            const sv = vi / 6;
+            const lw = sv * halfW;
+            const px = baseX + dist * ca - lw * sa;
+            const pz = baseZ + dist * sa + lw * ca;
+            const midrib = 1 - Math.abs(sv);
+            const shade = clamp(0.28 + 0.52 * (1 - u * 0.25) + midrib * 0.25, 0.15, 1.0);
+            plotPoint(px, droopY, pz, ca * 0.2, -0.9, sa * 0.2, shade, 2);
+          }
+        }
+      }
+
+      drawLeaf(0.42, -1, 0.12);
+      drawLeaf(0.64,  1, -0.18);
+
+      // -----------------------------------------------------------------------
+      // F. Map Shades to ASCII Ramp & Seamlessly Weave Hidden Phrase
+      // -----------------------------------------------------------------------
+      const charBuf = new Array(total);
+      const phraseStrength = hiddenPhraseStrength(t);
+      const phraseRow = Math.floor(rows * 0.40);
+      const phraseStartCol = Math.floor(cols * 0.5 - HIDDEN_PHRASE.length * 0.5) + Math.floor(Math.sin(t * 0.45) * 3);
+
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          const mat = matBuf[idx];
+          if (mat === 0) continue;
+
+          const s = shadeBuf[idx];
+          const rampIdx = Math.min(RAMP.length - 1, Math.max(1, Math.floor(s * (RAMP.length - 1))));
+          let ch = RAMP[rampIdx];
+
+          // Seamlessly embed "я все еще люблю тебя" inside the inner rose petals
+          // with the exact same font, size, color, and luminance.
+          if (mat === 1 && phraseStrength > 0.04 && gy === phraseRow) {
+            const offset = gx - phraseStartCol;
+            if (offset >= 0 && offset < HIDDEN_PHRASE.length) {
+              const target = HIDDEN_PHRASE[offset];
+              const wave = 0.5 + 0.5 * Math.sin(t * 1.4 - offset * 0.35);
+              if (target !== ' ' && phraseStrength * wave > 0.26) {
+                ch = target;
+              }
+            }
+          }
+
+          charBuf[idx] = ch;
+        }
+      }
+
+      return { matBuf, shadeBuf, charBuf };
+    }
+
+    // =========================================================================
+    // 5. Particle Dissolve & Interaction
+    // =========================================================================
+    let simTime = 0;
+    let lastTs = performance.now();
+    let paused = false;
+    let particles = null;
+
+    function buildParticles(frame) {
+      const list = [];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          const mat = frame.matBuf[idx];
+          if (mat === 0) continue;
+
+          const x = gridOriginX + gx * cellW;
+          const y = gridOriginY + gy * cellH;
+          const dx = x - stageW * 0.5;
+          const dy = y - stageH * 0.44;
+          const angle = Math.atan2(dy, dx);
+          const speed = 28 + Math.random() * 68;
+
+          list.push({
+            x,
+            y,
+            vx: Math.cos(angle) * speed * 0.72 + 16 + (Math.random() - 0.5) * 26,
+            vy: Math.sin(angle) * speed * 0.45 - 12,
+            phase: Math.random() * Math.PI * 2,
+            ch: frame.charBuf[idx],
+            shade: frame.shadeBuf[idx],
+            mat,
+            alpha: 1.0
+          });
+        }
+      }
+      return list;
+    }
+
+    function restart() {
+      simTime = 0;
+      particles = null;
+      paused = false;
+      pauseBtn.classList.remove('active');
+      pauseBtn.textContent = 'пауза';
+      lastTs = performance.now();
+    }
+
+    function togglePause() {
+      paused = !paused;
+      pauseBtn.classList.toggle('active', paused);
+      pauseBtn.textContent = paused ? 'пуск' : 'пауза';
+    }
+
+    canvas.addEventListener('click', togglePause);
+    canvas.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      restart();
+    });
+    pauseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      togglePause();
+    });
+    replayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      restart();
+    });
+
+    // =========================================================================
+    // 6. Main Animation Loop
+    // =========================================================================
+    function animate(now) {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+
+      if (!paused) {
+        simTime += dt;
+        if (simTime >= LOOP_DURATION) {
+          simTime = 0;
+          particles = null;
+        }
+      }
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, stageW, stageH);
+
+      // Typewriter header: "С новым годом Дарья"
+      const charsShown = Math.min(HEADING.length, Math.floor(Math.max(0, simTime - 0.15) * 11));
+      typedHeadingEl.textContent = HEADING.slice(0, charsShown);
+
+      const bloom = easeOutCubic((simTime - 0.4) / 4.5);
+      const fontSize = Math.max(7, Math.floor(cellH * 0.96));
+      const fontSpec = `${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+
+      if (simTime < DISSOLVE_START) {
+        particles = null;
+        const frame = renderRoseBuffer(simTime, bloom);
+
+        // Soft velvet glow behind the bloom
+        const glowR = Math.max(cols * cellW, rows * cellH) * 0.42;
+        const radial = ctx.createRadialGradient(
+          stageW * 0.5, stageH * 0.47, 8,
+          stageW * 0.5, stageH * 0.47, glowR
+        );
+        radial.addColorStop(0, `rgba(255, 79, 139, ${0.11 + 0.08 * bloom})`);
+        radial.addColorStop(0.55, `rgba(176, 16, 74, ${0.05 + 0.04 * bloom})`);
+        radial.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = radial;
+        ctx.fillRect(0, 0, stageW, stageH);
+
+        glowCtx.clearRect(0, 0, stageW, stageH);
+        glowCtx.font = fontSpec;
+        glowCtx.textAlign = 'center';
+        glowCtx.textBaseline = 'middle';
+
+        ctx.font = fontSpec;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        const introAlpha = clamp((simTime - 0.2) / 0.65, 0, 1);
+
+        for (let gy = 0; gy < rows; gy++) {
+          const py = gridOriginY + gy * cellH;
+          for (let gx = 0; gx < cols; gx++) {
+            const idx = gy * cols + gx;
+            const mat = frame.matBuf[idx];
+            if (mat === 0) continue;
+
+            const px = gridOriginX + gx * cellW;
+            const s = frame.shadeBuf[idx];
+            const stops = mat === 2 ? LEAF_STOPS : ROSE_STOPS;
+
+            ctx.fillStyle = sampleStops(stops, s, introAlpha);
+            ctx.fillText(frame.charBuf[idx], px, py);
+
+            if (mat === 1 && s > 0.66) {
+              glowCtx.fillStyle = sampleStops(ROSE_STOPS, s, 0.48 * introAlpha);
+              glowCtx.fillText(frame.charBuf[idx], px, py);
+            }
+          }
+        }
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.filter = 'blur(6px)';
+        ctx.globalAlpha = 0.5;
+        ctx.drawImage(glowCanvas, 0, 0, stageW, stageH);
+        ctx.filter = 'none';
+        ctx.restore();
+      } else {
+        if (!particles) {
+          const snap = renderRoseBuffer(DISSOLVE_START, 1.0);
+          particles = buildParticles(snap);
+        }
+
+        ctx.font = fontSpec;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          if (p.alpha <= 0.01) continue;
+
+          if (!paused) {
+            p.vx += 56 * dt * 0.45;
+            p.x += p.vx * dt;
+            p.y += Math.sin(simTime * 3 + p.phase) * 18 * dt + p.vy * dt * 0.35;
+            p.alpha = Math.max(0, p.alpha - 0.56 * dt);
+          }
+
+          const stops = p.mat === 2 ? LEAF_STOPS : ROSE_STOPS;
+          ctx.fillStyle = sampleStops(stops, clamp(p.shade + 0.1, 0, 1), p.alpha);
+          ctx.fillText(p.ch, p.x, p.y);
+        }
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
